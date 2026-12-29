@@ -1,0 +1,5 @@
+bot-state.json
+*.log
+.env
+bot-state.json.tmp
+bot-state.json.lock
