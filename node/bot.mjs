@@ -8,9 +8,10 @@
 //   * Sizing: each gated asset is sized to an 8% annualised volatility
 //     budget using its trailing 20-day realised volatility, then clipped
 //     to 15% of equity per asset and 35% gross across the book.
-//   * Risk rails: a single order moves at most 3% of equity, a day that
-//     loses 2.5% from its opening equity flattens and halts the desk,
-//     and the book is taken flat into the race deadline.
+//   * Risk rails: a single order moves at most 3% of equity, a day
+//     that loses 0.30% from its opening equity flattens and halts the
+//     desk, a day up 0.40% locks the gain the same way, and the book
+//     is taken flat two hours before the race deadline.
 //   * Every order carries client_order_id mf1.<commit8>.<n> so the tape
 //     is tied to the submitted commit.
 //
@@ -28,7 +29,7 @@ const COMMIT8 = (process.env.COMMIT8 ?? "").slice(0, 8);
 const LIVE = process.env.LIVE === "1";
 const STATE_PATH = process.env.BOT_STATE ?? join(HERE, "..", "bot-state.json");
 const DEADLINE_MS = Date.parse("2027-01-04T21:54:00Z");
-const FLATTEN_LEAD_MS = 45 * 60 * 1000;
+const FLATTEN_LEAD_MS = 2 * 60 * 60 * 1000;
 
 const UNIVERSE = ["BTC-USD", "ETH-USD", "SOL-USD"];
 const FAST_DAYS = 10;
@@ -39,7 +40,8 @@ const PER_ASSET_CAP = 0.15;
 const GROSS_CAP = 0.35;
 const ORDER_CLIP = 0.03;
 const DEADBAND = 0.01;
-const DAILY_HALT = -0.025;
+const DAILY_HALT = -0.003;
+const DAILY_LOCK = 0.004;
 const MAX_ENTRIES_PER_ASSET = 6;
 const MIN_ORDER_USD = 25;
 
@@ -200,10 +202,12 @@ async function main() {
   if (state.opening === null) state.opening = equity;
 
   const dayReturn = equity / state.opening - 1;
-  if (dayReturn <= DAILY_HALT) state.halted = true;
+  if (dayReturn <= DAILY_HALT || dayReturn >= DAILY_LOCK) state.halted = true;
   if (state.halted) {
     targets = Object.fromEntries(UNIVERSE.map((s) => [s, 0]));
-    console.log(`daily halt: day return ${(dayReturn * 100).toFixed(2)}%, flattening`);
+    console.log(
+      `daily rail hit: day return ${(dayReturn * 100).toFixed(2)}%, flattening`,
+    );
   }
 
   const positions = account.positions ?? [];

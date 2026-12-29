@@ -25,11 +25,13 @@ One rule, no discretion, three spot coins (BTC-USD, ETH-USD, SOL-USD):
   across the book, and a single order moves at most 3% of equity, so
   the desk walks into a position over several ticks instead of
   jumping. A 1% deadband keeps dust rebalances off the tape.
-- **Risk rails.** A day that loses 2.5% from its opening equity
-  flattens the book and halts the desk for the day. Entries per asset
-  per day are capped, and the whole book is taken flat in the final
-  45 minutes before the race deadline so the last scoring split is
-  cash, not a coin flip.
+- **Risk rails.** A day that loses 0.30% from its opening equity
+  flattens the book and halts the desk for the day; a day up 0.40%
+  locks the gain the same way. MPPM at gamma 10 pays for small,
+  steady days, so the desk banks them instead of giving them back.
+  Entries per asset per day are capped, and the whole book is taken
+  flat two hours before the race deadline so the last scoring split
+  is cash, not a coin flip.
 - **Tagging.** Every order carries `client_order_id` in the form
   `mf1.<commit8>.<n>`, tying the predicted.gg tape to the submitted
   commit of this repository.
