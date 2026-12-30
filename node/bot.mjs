@@ -6,10 +6,15 @@
 // Long/flat only: no shorts, no leverage, no perpetuals, so there is
 // no funding drag and no liquidation path. Paper money only.
 //
-// Risk rails: 15% per asset, 35% gross, one order moves at most 3% of
-// equity, a 1% deadband keeps dust off the tape, at most 6 entries per
-// asset per UTC day, a day down 0.30% or up 0.40% flattens and halts,
-// and the whole book goes flat two hours before the race deadline.
+// Risk rails: 15% per asset, 35% gross, one entry order moves at most
+// 3% of equity, a 1% deadband keeps dust off the tape, at most 6
+// entries per asset per UTC day, a day down 0.30% or up 0.40% flattens
+// and halts, and the whole book goes flat two hours before the race
+// deadline. A flatten is not clipped to 3%: each held coin leaves in
+// one sell clamped to a freshly re-read position value (99.9% of it,
+// so a price tick between read and order cannot overshoot into a
+// cash_only refusal), because clipped exits gave back the day-lock
+// profit while the book drained over several ticks.
 //
 // Every order is tagged mf1.<commit8>.<n> so the predicted.gg tape
 // ties back to the submitted commit of this repository.
@@ -27,7 +32,9 @@ const ASSETS = ["BTC-USD", "ETH-USD", "SOL-USD"];
 const VOL_BUDGET = 0.08; // annualised, per gated asset
 const ASSET_CAP = 0.15; // max weight in one coin
 const GROSS_CAP = 0.35; // max summed weight
-const ORDER_CLIP = 0.03; // one order moves at most 3% of equity
+const ORDER_CLIP = 0.03; // one entry/trim order moves at most 3% of equity
+const SELL_CLAMP = 0.999; // sell at most 99.9% of a fresh position read
+const ORDER_CAP = 0.25; // venue rule: one order at most 25% of equity
 const DEADBAND = 0.01; // ignore weight gaps under 1% of equity
 const ENTRIES_PER_DAY = 6; // buys per asset per UTC day
 const DAY_STOP = -0.003; // flatten + halt at -0.30% on the day
@@ -169,6 +176,11 @@ function saveState(state) {
 // One tagged market order. Notional goes as a string and every order
 // carries time_in_force "day", per the predicted.gg order schema.
 async function placeOrder(state, symbol, side, notionalUsd) {
+  // No untagged order can ever leave: without a valid submitted-commit
+  // tag the order is refused locally, before the counter moves.
+  if (!/^[0-9a-f]{8}$/.test(COMMIT8)) {
+    throw new Error("refusing untagged order: COMMIT8 is not 8 hex chars");
+  }
   state.counter += 1;
   // Persist the counter before sending, so a crash mid-order can never
   // reuse a client_order_id the tape may already have accepted.
@@ -223,10 +235,32 @@ async function main() {
   const wantFlat = flattening || state.halted;
   const actions = [];
 
+  // Sell helper: re-read positions immediately before ordering and
+  // clamp to 99.9% of the fresh value. A stale read plus a price dip
+  // overshot the held value three times (422 cash_only); the fresh
+  // clamp makes that refusal structurally impossible, and a flatten
+  // sell is capped only by the venue 25%-of-equity order rule, never
+  // by the 3% entry clip, so the book exits in one tick.
+  async function sellClamped(symbol, wantedUsd) {
+    const fresh = await readPositions();
+    const freshValue = fresh[symbol]?.value ?? 0;
+    const notional =
+      Math.floor(Math.min(wantedUsd, freshValue * SELL_CLAMP, ORDER_CAP * equity) * 100) / 100;
+    if (notional < 10) return null;
+    const placed = await placeOrder(state, symbol, "sell", notional);
+    actions.push(["sell", symbol, notional.toFixed(2), placed.clientOrderId, placed.status]);
+    saveState(state);
+    return placed;
+  }
+
   for (const symbol of ASSETS) {
     const targetValue = wantFlat ? 0 : targets[symbol] * equity;
     const currentValue = held[symbol]?.value ?? 0;
     const gap = targetValue - currentValue;
+    if (wantFlat) {
+      if (currentValue >= 10) await sellClamped(symbol, currentValue);
+      continue;
+    }
     if (Math.abs(gap) < DEADBAND * equity) continue;
 
     if (gap > 0) {
@@ -240,10 +274,7 @@ async function main() {
       state.entries[symbol] = (state.entries[symbol] || 0) + 1;
       actions.push(["buy", symbol, notional.toFixed(2), placed.clientOrderId, placed.status]);
     } else {
-      const notional = round2(Math.min(-gap, ORDER_CLIP * equity, currentValue));
-      if (notional < 10) continue;
-      const placed = await placeOrder(state, symbol, "sell", notional);
-      actions.push(["sell", symbol, notional.toFixed(2), placed.clientOrderId, placed.status]);
+      await sellClamped(symbol, Math.min(-gap, ORDER_CLIP * equity));
     }
     saveState(state);
   }
@@ -252,10 +283,7 @@ async function main() {
   if (wantFlat) {
     for (const [symbol, position] of Object.entries(held)) {
       if (ASSETS.includes(symbol) || position.value < 10) continue;
-      const notional = round2(Math.min(position.value, ORDER_CLIP * equity));
-      const placed = await placeOrder(state, symbol, "sell", notional);
-      actions.push(["sell", symbol, notional.toFixed(2), placed.clientOrderId, placed.status]);
-      saveState(state);
+      await sellClamped(symbol, position.value);
     }
   }
 

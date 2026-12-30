@@ -22,9 +22,13 @@ One rule, no discretion, three spot coins (BTC-USD, ETH-USD, SOL-USD):
   below are what bound the whole book when several coins gate on at
   once.
 - **Caps.** At most 15% of equity in one asset, at most 35% gross
-  across the book, and a single order moves at most 3% of equity, so
-  the desk walks into a position over several ticks instead of
-  jumping. A 1% deadband keeps dust rebalances off the tape.
+  across the book, and a single entry or trim order moves at most 3%
+  of equity, so the desk walks into a position over several ticks
+  instead of jumping. A 1% deadband keeps dust rebalances off the
+  tape. Exits are the exception: a flatten sell leaves in one order
+  per coin, clamped to 99.9% of a freshly re-read position value so
+  it can neither overshoot into a refusal nor drain slowly enough to
+  give back a locked day.
 - **Risk rails.** A day that loses 0.30% from its opening equity
   flattens the book and halts the desk for the day; a day up 0.40%
   locks the gain the same way. MPPM at gamma 10 pays for small,
