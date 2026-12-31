@@ -1,16 +1,19 @@
 // Lintang Crypto Desk — live spot bot for predicted-crypto-week-02.
 //
-// One rule, no discretion: hold a spot coin only while its 10-day mean
-// close sits above its 30-day mean close, size each gated coin to an
-// 8% annualised volatility budget, and let the caps bound the book.
-// Long/flat only: no shorts, no leverage, no perpetuals, so there is
-// no funding drag and no liquidation path. Paper money only.
+// Aggressive chase rule, no discretion: a spot coin is eligible only
+// while its 10-day mean close sits above its 30-day mean close AND its
+// 6-hour and 24-hour momentum are both positive. Eligible coins are
+// ranked by 24h return plus twice the 6h return; the strongest gets
+// 60% of equity, the second 35% (95% gross), or 70% if only one coin
+// qualifies. Long/flat only: no shorts, no leverage, no perpetuals,
+// so there is no funding drag and no liquidation path. Paper only.
 //
-// Risk rails: 15% per asset, 35% gross, one entry order moves at most
-// 3% of equity, a 1% deadband keeps dust off the tape, at most 6
-// entries per asset per UTC day, a day down 0.30% or up 0.40% flattens
-// and halts, and the whole book goes flat two hours before the race
-// deadline. A flatten is not clipped to 3%: each held coin leaves in
+// Risk rails: 60% per asset, 95% gross, one entry order moves at most
+// 15% of equity, a 1% deadband keeps dust off the tape, at most 16
+// entries per asset per UTC day, a day down 3% or up 5% flattens and
+// halts, a campaign floor at $97,709 and lock at $105,767 flatten and
+// halt for good, and the whole book goes flat two hours before the
+// race deadline. A flatten is not clipped to 3%: each held coin leaves in
 // one sell clamped to a freshly re-read position value (99.9% of it,
 // so a price tick between read and order cannot overshoot into a
 // cash_only refusal), because clipped exits gave back the day-lock
@@ -29,16 +32,17 @@ const STATE_PATH =
   process.env.BOT_STATE || process.env.STATE_PATH || "./crypto-bot-state.json";
 
 const ASSETS = ["BTC-USD", "ETH-USD", "SOL-USD"];
-const VOL_BUDGET = 0.08; // annualised, per gated asset
-const ASSET_CAP = 0.15; // max weight in one coin
-const GROSS_CAP = 0.35; // max summed weight
-const ORDER_CLIP = 0.03; // one entry/trim order moves at most 3% of equity
+const ASSET_CAP = 0.60; // max weight in one coin
+const GROSS_CAP = 0.95; // max summed weight
+const ORDER_CLIP = 0.15; // one entry/trim order moves at most 15% of equity
 const SELL_CLAMP = 0.999; // sell at most 99.9% of a fresh position read
 const ORDER_CAP = 0.25; // venue rule: one order at most 25% of equity
 const DEADBAND = 0.01; // ignore weight gaps under 1% of equity
-const ENTRIES_PER_DAY = 6; // buys per asset per UTC day
-const DAY_STOP = -0.003; // flatten + halt at -0.30% on the day
-const DAY_LOCK = 0.004; // flatten + halt at +0.40% on the day
+const ENTRIES_PER_DAY = 16; // buys per asset per UTC day
+const DAY_STOP = -0.03; // flatten + halt at -3% on the day
+const DAY_LOCK = 0.05; // flatten + halt at +5% on the day
+const CAMPAIGN_FLOOR = 97709; // -3% from the $100,731 chase start
+const CAMPAIGN_LOCK = 105767; // +5% from the chase start
 const DEADLINE = Date.parse("2027-01-04T21:54:00Z");
 const FLAT_FROM = DEADLINE - 2 * 60 * 60 * 1000;
 
@@ -79,26 +83,52 @@ function realisedVol(closes) {
   return Math.sqrt(variance) * Math.sqrt(365);
 }
 
-// Trend gate + vol sizing + caps, exactly as the README states them.
+async function hourlyCloses(symbol) {
+  const url =
+    "https://query1.finance.yahoo.com/v8/finance/chart/" +
+    encodeURIComponent(symbol) +
+    "?range=5d&interval=60m";
+  const res = await fetch(url, { headers: { "user-agent": "lintang-desk/1" } });
+  if (!res.ok) throw new Error(`hourly feed ${symbol} HTTP ${res.status}`);
+  const body = await res.json();
+  const closes = body?.chart?.result?.[0]?.indicators?.quote?.[0]?.close;
+  if (!Array.isArray(closes)) throw new Error(`hourly feed ${symbol} has no closes`);
+  const clean = closes.filter((c) => Number.isFinite(c) && c > 0);
+  if (clean.length < 25) throw new Error(`hourly feed ${symbol} only ${clean.length} closes`);
+  return clean;
+}
+
+// Trend gate + 6h/24h momentum ranking, exactly as the README states.
 async function targetWeights() {
   const signals = {};
-  const raw = {};
+  const eligible = [];
   for (const symbol of ASSETS) {
     const closes = await dailyCloses(symbol);
     const fast = mean(closes.slice(-10));
     const slow = mean(closes.slice(-30));
     const vol = realisedVol(closes);
+    const hourly = await hourlyCloses(symbol);
+    const last = hourly[hourly.length - 1];
+    const ret6 = last / hourly[hourly.length - 7] - 1;
+    const ret24 = last / hourly[hourly.length - 25] - 1;
+    const score = ret24 + 2 * ret6;
     signals[symbol] = {
       fast: round2(fast),
       slow: round2(slow),
       vol: Math.round(vol * 10000) / 10000,
+      ret6: Math.round(ret6 * 1e6) / 1e6,
+      ret24: Math.round(ret24 * 1e6) / 1e6,
+      score: Math.round(score * 1e6) / 1e6,
     };
-    raw[symbol] = fast > slow && vol > 0 ? Math.min(ASSET_CAP, VOL_BUDGET / vol) : 0;
+    if (fast > slow && ret6 > 0 && ret24 > 0) eligible.push({ symbol, score });
   }
-  const gross = ASSETS.reduce((sum, s) => sum + raw[s], 0);
-  const scale = gross > GROSS_CAP ? GROSS_CAP / gross : 1;
-  const targets = {};
-  for (const symbol of ASSETS) targets[symbol] = raw[symbol] * scale;
+  eligible.sort((a, b) => b.score - a.score);
+  const targets = Object.fromEntries(ASSETS.map((s) => [s, 0]));
+  if (eligible.length === 1) targets[eligible[0].symbol] = 0.70;
+  if (eligible.length >= 2) {
+    targets[eligible[0].symbol] = 0.60;
+    targets[eligible[1].symbol] = 0.35;
+  }
   return { signals, targets };
 }
 
@@ -151,7 +181,7 @@ async function readPositions() {
 
 // --- persistent tick state (counter, day rails, entry counts) ---
 function loadState(today) {
-  let state = { counter: 0, sent: 0, day: today, opening: null, halted: false, entries: {}, stopped: [] };
+  let state = { counter: 0, sent: 0, day: today, opening: null, halted: false, campaignHalted: false, entries: {}, stopped: [] };
   if (existsSync(STATE_PATH)) {
     try {
       state = { ...state, ...JSON.parse(readFileSync(STATE_PATH, "utf8")) };
@@ -232,7 +262,10 @@ async function main() {
   if (!state.halted && (dayReturn <= DAY_STOP || dayReturn >= DAY_LOCK)) {
     state.halted = true;
   }
-  const wantFlat = flattening || state.halted;
+  if (equity <= CAMPAIGN_FLOOR || equity >= CAMPAIGN_LOCK) {
+    state.campaignHalted = true;
+  }
+  const wantFlat = flattening || state.halted || state.campaignHalted;
   const actions = [];
 
   // Sell helper: re-read positions immediately before ordering and
@@ -294,7 +327,7 @@ async function main() {
         at: now.toISOString(),
         live: true,
         flattening,
-        halted: state.halted,
+        halted: state.halted || state.campaignHalted,
         equity: round2(equity),
         dayReturn: Math.round(dayReturn * 1e6) / 1e6,
         positions: Object.fromEntries(

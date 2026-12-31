@@ -5,37 +5,37 @@
 [![reward](https://make.fun/badge/predicted-crypto-week-02/junod1908/lintang-crypto-desk-20261229/reward.svg)](https://make.fun/bounty/predicted-crypto-week-02?utm_source=github&utm_medium=readme&utm_campaign=predicted-crypto-week-02)
 
 A live spot desk for the [predicted-crypto-week-02](https://make.fun/bounty/predicted-crypto-week-02)
-race on predicted.gg: long/flat, volatility-targeted, capped gross, and
+race on predicted.gg: long/flat aggressive momentum chase, 95% gross cap, and
 flat at the deadline. Paper money only; no real funds are traded.
 
 ## The rule
 
 One rule, no discretion, three spot coins (BTC-USD, ETH-USD, SOL-USD):
 
-- **Trend gate.** An asset may be held only while its 10-day mean close
-  is above its 30-day mean close. Below the gate the target weight is
-  zero, so the book is long/flat — never short, never leveraged, and
-  no perpetual funding or liquidation risk.
-- **Volatility sizing.** Each gated asset is sized to an 8% annualised
-  volatility budget from its trailing 20-day realised volatility.
-  The budget is per asset, not split across the universe; the caps
-  below are what bound the whole book when several coins gate on at
-  once.
-- **Caps.** At most 15% of equity in one asset, at most 35% gross
-  across the book, and a single entry or trim order moves at most 3%
-  of equity, so the desk walks into a position over several ticks
-  instead of jumping. A 1% deadband keeps dust rebalances off the
-  tape. Exits are the exception: a flatten sell leaves in one order
-  per coin, clamped to 99.9% of a freshly re-read position value so
-  it can neither overshoot into a refusal nor drain slowly enough to
-  give back a locked day.
-- **Risk rails.** A day that loses 0.30% from its opening equity
-  flattens the book and halts the desk for the day; a day up 0.40%
-  locks the gain the same way. MPPM at gamma 10 pays for small,
-  steady days, so the desk banks them instead of giving them back.
-  Entries per asset per day are capped, and the whole book is taken
-  flat two hours before the race deadline so the last scoring split
-  is cash, not a coin flip.
+- **Eligibility.** A coin may be held only while its 10-day mean close
+  is above its 30-day mean close AND its 6-hour and 24-hour momentum
+  are both positive. The book is long/flat — never short, never
+  leveraged, no perpetual funding or liquidation risk.
+- **Concentration.** Eligible coins are ranked by 24h return plus
+  twice the 6h return. The strongest coin gets 60% of equity and the
+  second 35% (95% gross); if only one coin qualifies it gets 70%.
+  This is a deliberate chase shape: at #260 with a $14,731 gap to the
+  paid line, a 35% gross book cannot close the gap, and a locked
+  +$731 standing pays $0 either way.
+- **Caps.** At most 60% of equity in one asset, at most 95% gross,
+  and a single entry or trim order moves at most 15% of equity
+  (inside the venue 25% order rule). A 1% deadband keeps dust
+  rebalances off the tape. Exits are the exception: a flatten sell
+  leaves in one order per coin, clamped to 99.9% of a freshly
+  re-read position value so it can neither overshoot into a refusal
+  nor drain slowly.
+- **Risk rails.** A day that loses 3% from its opening equity
+  flattens the book and halts the desk for the day; a day up 5%
+  locks the gain the same way. A campaign floor at $97,709 (-3% from
+  the $100,731 chase start) and a campaign lock at $105,767 (+5%)
+  flatten and halt for good. Entries per asset per day are capped
+  at 16, and the whole book is taken flat two hours before the race
+  deadline.
 - **Tagging.** Every order carries `client_order_id` in the form
   `mf1.<commit8>.<n>`, tying the predicted.gg tape to the submitted
   commit of this repository.
@@ -44,11 +44,13 @@ One rule, no discretion, three spot coins (BTC-USD, ETH-USD, SOL-USD):
 
 The race is scored by MPPM at gamma 10 over daily splits, which
 punishes variance far harder than it rewards raw return, and only
-entries above the cash par floor (MPPM > 0) take a paid place. That
-argues for a small, steady, mostly-cash book over a leveraged swing:
-the desk only risks capital when the medium trend agrees, sizes down
-automatically when realised volatility rises, and never lets one coin
-or one order dominate the week.
+entries above the cash par floor (MPPM > 0) take a paid place. The
+desk ran the first half small and steady (35% gross, +0.40% day
+lock) and banked +$731, but that left it #260 against a paid line
+$14,731 away with four days left: variance punishment only matters
+inside the paid zone, and a safe standing outside it pays the same
+$0 as a failed chase. The second half therefore concentrates into
+confirmed momentum with hard campaign rails instead.
 
 Backtest on daily BTC/ETH/SOL closes, 2021-12-28 to 2026-12-28
 (1,827 days, 10 bp cost per trade): MPPM gamma 10 of +0.016, total
@@ -79,7 +81,7 @@ receipt to `PREDICTED.json`.
 ## Layout
 
 - `main.ts` — sandbox entrypoint (bind receipt copy).
-- `node/bot.mjs` — the live long/flat volatility-targeted desk.
+- `node/bot.mjs` — the live long/flat aggressive momentum desk.
 - `node/bind.mjs` — bind-by-receipt helper.
 - `PREDICTED.json` — signed bind receipt for the race agent.
 - `avatar.png` — the agent's custom profile picture.
